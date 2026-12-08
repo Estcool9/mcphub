@@ -98,6 +98,7 @@ import {
   shouldExposeSkillTools,
 } from './mcpSkillTools.js';
 import { revalidateUpstreamList, type UpstreamList } from './upstreamListRefresh.js';
+import { discoveryFailureKind, retryToolDiscovery } from './communityDiscoveryRetry.js';
 import { LegacyMcpClient } from '../clients/legacyMcpClient.js';
 import {
   getElicitationCapabilities,
@@ -1561,7 +1562,16 @@ const refreshModernServerLists = async (
       if (!capabilities?.[field]) return;
       await revalidateUpstreamList(client, field, async () => {
         if (field === 'tools') {
-          const { tools } = await client.listTools({}, info.options || {});
+          const { tools } = await retryToolDiscovery(
+            () => client.listTools({}, info.options || {}),
+            {
+              current,
+              onRetry: (kind) => logger.warn('Retrying transient tool discovery', {
+                serverName: info.name,
+                kind,
+              }),
+            },
+          );
           if (!current()) return;
           if (hasPersonalAuthentication(info.config) || requestDiscoveryInfos.has(info)) {
             info.tools = preserveListFreshness(
@@ -5011,6 +5021,7 @@ const withModernLists =
     }
     const scoped = createRequestServerProjection(serverInfos);
     const requestClients: Client[] = [];
+    const discoveryFailures = new Map<string, ReturnType<typeof discoveryFailureKind>>();
     try {
       await Promise.all(
         selected.map(async (info) => {
@@ -5050,7 +5061,9 @@ const withModernLists =
               await connectClientWithDiagnostics(client, transport, info.options || {});
             }
             await refreshModernServerLists(discoveryInfo, fields);
-          } catch {
+          } catch (error) {
+            const kind = discoveryFailureKind(error);
+            discoveryFailures.set(info.name, kind);
             // Exclude only this upstream for this request. Keep its shared state
             // intact so later requests retry; disconnected projections force TTL zero.
             scoped.set(info.name, {
@@ -5063,10 +5076,27 @@ const withModernLists =
             });
             logger.warn('Failed to refresh upstream discovery for request', {
               serverName: info.name,
+              kind,
             });
           }
         }),
       );
+      // A targeted tool request cannot distinguish an absent tool from failed
+      // discovery. Do not publish an empty successful list or invoke a stale
+      // tool on that route. Multi-upstream projections retain partial results.
+      // Visibility and tool policy have already been applied before this wrapper.
+      if (fields[0] === 'tools' && selected.length === 1) {
+        const kind = discoveryFailures.get(selected[0].name);
+        if (kind) {
+          const message = `Upstream tool discovery failed (${kind}); no tool was invoked.`;
+          if (request.method === 'tools/list') {
+            throw new ProtocolError(-32000, message, { code: 'UPSTREAM_TOOL_DISCOVERY_FAILED' });
+          }
+          if (request.method === 'tools/call' && requestedName !== 'search_tools') {
+            return { content: [{ type: 'text', text: message }], isError: true };
+          }
+        }
+      }
       return await withRequestServers([...scoped.values()], () => handler(request, extra));
     } finally {
       await Promise.all(

@@ -1,5 +1,20 @@
 import { isOverleafPrincipal, isOverleafResource, overleafOrigins, parseOverleafReturn } from '../services/overleafBoundary.js';
 const overleafHandoffs = new WeakSet<Request>();
+
+// The caller must have already matched the full redirect URI to its registered
+// OAuth client. Keep form navigation limited to this host and that client.
+export function overleafConsentCsp(registeredRedirect: string): string | null {
+  try {
+    const url = new URL(registeredRedirect);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+        url.username || url.password || url.hash ||
+        !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$/i.test(url.hostname)) return null;
+    return "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + url.origin;
+  } catch {
+    return null;
+  }
+}
 import {
   findReusableApproval,
   isApprovalGrantValid,
@@ -218,6 +233,7 @@ const generateAuthorizeHtml = (
     approveButtonLabel: string;
     denyButtonLabel: string;
     formFields: string;
+    scopeTitle?: string;
   },
 ): string => {
   const backgroundColor = '#eef5ff';
@@ -267,7 +283,7 @@ const generateAuthorizeHtml = (
             <span class="client-box-name">${escapeHtml(options.clientName || '')}</span>
           </div>
           <div class="scopes">
-            <div class="scopes-title">${escapeHtml('This application will be able to:')}</div>
+            <div class="scopes-title">${escapeHtml(options.scopeTitle || 'This application will be able to:')}</div>
             ${options.scopes
               .map(
                 (s) => `
@@ -907,7 +923,23 @@ export const getAuthorize = async (req: Request, res: Response): Promise<void> =
     // Get translation function from request (set by i18n middleware)
     const t = (req as any).t || ((key: string) => key);
 
-    const scopes = effectiveScopes.map((s) => ({ name: s, description: getScopeDescription(s) }));
+    const french = String((req as any).language || req.header('accept-language') || '').toLowerCase().startsWith('fr');
+    const overleafDescriptions: Record<string, string> = french
+      ? { read: 'Consulter les projets Overleaf auxquels ton compte a accès', write: 'Exécuter les outils Overleaf et modifier tes projets selon tes droits Overleaf', offline_access: 'Renouveler la connexion sans demander une nouvelle autorisation à chaque utilisation' }
+      : { read: 'Read Overleaf projects accessible to your account', write: 'Use Overleaf tools and edit your projects according to your Overleaf permissions', offline_access: 'Refresh the connection without repeating authorization on every use' };
+    if (handoff) {
+      const policy = overleafConsentCsp(redirect_uri);
+      if (!policy) {
+        res.status(400).json({ error: 'invalid_request', error_description: 'Unsupported Overleaf callback URI' });
+        return;
+      }
+      if (effectiveScopes.some((s) => !['read', 'write', 'offline_access'].includes(s))) {
+        res.status(400).json({ error: 'invalid_scope' });
+        return;
+      }
+      res.setHeader('Content-Security-Policy', policy);
+    }
+    const scopes = effectiveScopes.map((s) => ({ name: s, description: handoff ? overleafDescriptions[s] : getScopeDescription(s) }));
 
     const formFields = `
       <input type="hidden" name="client_id" value="${escapeHtml(client_id)}" />
@@ -960,9 +992,9 @@ export const getAuthorize = async (req: Request, res: Response): Promise<void> =
     // Render authorization consent page with consistent, localized styling
     res.send(
       generateAuthorizeHtml(
-        t('oauthServer.authorizeTitle') || 'Authorize Application',
-        t('oauthServer.authorizeSubtitle') ||
-          'Allow this application to access your MCPHub account.',
+        handoff ? (french ? 'Autoriser Overleaf' : 'Authorize Overleaf') : t('oauthServer.authorizeTitle') || 'Authorize Application',
+        handoff ? (french ? 'Autoriser cette application à utiliser ton compte Overleaf personnel, sans accès aux autres MCP.' : 'Allow this application to use your own Overleaf account, without access to other MCP servers.') :
+          t('oauthServer.authorizeSubtitle') || 'Allow this application to access your MCPHub account.',
         {
           clientName: client.name,
           scopes,
@@ -974,6 +1006,7 @@ export const getAuthorize = async (req: Request, res: Response): Promise<void> =
           denyButtonLabel:
             t('oauthServer.buttons.denySubtitle') || 'You can always grant access later.',
           formFields,
+          scopeTitle: handoff && french ? 'Cette application pourra :' : undefined,
         },
       ),
     );
@@ -1020,15 +1053,39 @@ export const postAuthorize = async (req: Request, res: Response): Promise<void> 
     // Get authenticated user (JWT support for browser form submissions, plus
     // Better Auth session cookie for social-login users — see #815).
     let user = (req as any).user;
-    if (!user) {
-      const tokenUser = await resolveUserFromRequest(req);
-      if (tokenUser) {
-        (req as any).user = tokenUser;
-        user = tokenUser;
+    // The automatic Overleaf handoff carries its own short-lived, verified
+    // principal. Never fall back to an ambient dashboard or Better Auth user.
+    if (overleafOrigins() && isOverleafResource(req.body.resource, issuer)) {
+      const token = req.body.token;
+      const principal = typeof token === 'string' && token.length <= 8192
+        ? await resolveJwtUser(token) : null;
+      if (!principal || !isOverleafPrincipal(principal) || principal.isAdmin || principal.allowStdioInstall) {
+        res.status(401).json({ error: 'unauthorized', error_description: 'Overleaf consent expired or invalid. Restart the connection.' });
+        return;
       }
-    }
-    if (!user) {
-      user = await resolveBetterAuthUserForAuthorize(req);
+      user = {
+        username: principal.username,
+        isAdmin: false,
+        sessionVersion: getUserSessionVersion(principal),
+        suspendedAt: principal.suspendedAt,
+      };
+      (req as any).user = user;
+      // Refuse administrative scope even if a submitted form is modified.
+      const cfg = (await getSystemConfigDao().get())?.oauthServer;
+      const scopes = resolveConsentScopes(req.body.scope, cfg?.allowedScopes || ['read', 'write']);
+      if (scopes.some((scope) => !['read', 'write', 'offline_access'].includes(scope))) {
+        res.status(400).json({ error: 'invalid_scope' });
+        return;
+      }
+    } else {
+      if (!user) {
+        const tokenUser = await resolveUserFromRequest(req);
+        if (tokenUser) {
+          (req as any).user = tokenUser;
+          user = tokenUser;
+        }
+      }
+      if (!user) user = await resolveBetterAuthUserForAuthorize(req);
     }
 
     if (!user) {

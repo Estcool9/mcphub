@@ -11,6 +11,8 @@
 
 English | [Français](README.fr.md) | [中文版](README.zh.md)
 
+> **Community fork:** For the optional self-hosted Overleaf multi-user adapter, see [automatic Overleaf linking](docs/community/OVERLEAF-AUTOMATIC-LINKING.md). This is separate from the official MCPHub distribution.
+
 MCPHub provides a unified control point between AI clients and MCP servers. Connect local and remote MCP servers once, organize and route their capabilities through stable endpoints, control access with authentication, scoped credentials, and per-user visibility, and operate everything with centralized logs, activity tracking, and health monitoring.
 
 It works with MCP clients such as Claude Code, Cursor, Cherry Studio, OpenWebUI, and other MCP-compatible applications.

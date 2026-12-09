@@ -1,11 +1,36 @@
-# Coordinated Overleaf automatic linking — review candidate
+# Self-hosted Overleaf: automatic account linking
 
-The matching bridge branch is https://github.com/Estcool9/overleaf-mcp-quickstart/tree/fix/automatic-overleaf-linking. This is an opt-in, single-instance file-mode candidate; it is not a stable release or evidence of production account isolation.
+**[Complete installation guide and examples](https://github.com/Estcool9/overleaf-mcp-quickstart/blob/618ed66afbc3bdae4ee99f521045ee9179564cdc/docs/QUICKSTART-MCPHUB.md)**
 
-The ordinary public signup setting is unchanged. The reserved technical namespace is restricted independently of that setting. The internal provisioning endpoint requires the exact socket peer, separate read-only 32-byte assertion key, timestamp and replay verification. It never resets an existing identity and does not accept a requested role. The browser handoff sends the restricted short-lived credential in a form POST, not a URL; normal OAuth consent and PKCE still apply.
+This optional community integration allows remote MCP clients, such as ChatGPT and Claude, to use a self-hosted Overleaf instance through a single MCP URL. Every user signs in to Overleaf directly; the bridge obtains a restricted MCPHub identity for that account and saves its own encrypted credential binding. No public signup or shared provider account is required.
 
-Operator-only configuration: OVERLEAF_AUTO_PROVISION_ENABLED=1, PUBLIC_HUB_ORIGIN and OVERLEAF_BASE_URL (exact HTTPS root origins), OVERLEAF_PROVISION_PEER (exact private socket address), OVERLEAF_PROVISION_KEY_FILE (default /run/secrets/overleaf-provision.key). Configure and review the matching bridge independently. Deny external proxy access to the internal provisioning path. Keep the existing identity derivation and credential encryption keys across upgrades. Do not put keys, cookies, account identifiers or actual deployment settings in source.
+This is a downstream reference implementation, not a feature of an unmodified official MCPHub release. The operator reported a successful working deployment on 2026-12-09 after fixing automatic provisioning and OAuth consent navigation. It is not a security certification or general compatibility guarantee.
 
-Release gates: source typecheck, lint, focused unit tests, full authentication integration suite, two separately authorized synthetic upstream identities in an isolated deployment, exact resource/alternate transport and dashboard negative tests, existing-session and rollback checks, and two voluntary real-user acceptance tests. Verify the host's persistence and credential-binding paths with the actual pinned deployment version. Database and replica modes are not supported by this candidate. No production cutover is implied by merging the source.
+## How to deploy
 
-Run the pure helper checks with `pnpm exec jest tests/services/overleafBoundary.test.ts --runInBand`. Full integration and build gates remain mandatory.
+Follow the linked guide to build the matching versions, install the per-user stdio wrapper, configure the personal credential slot, arrange private bridge networking, and route the two HTTPS origins. The reference code pair is MCPHub commit [97303544](https://github.com/Estcool9/mcphub/commit/97303544f00140b673ccdccd3c8b61dfc823c473) and bridge commit [49b706fd](https://github.com/Estcool9/overleaf-mcp-quickstart/commit/49b706fd4466501a2eb452aa92f63403ba9d9dc7). The portable examples are documented in the adapter's newer source revision.
+
+The canonical client URL is `https://mcp.example.org/mcp/overleaf`, with your own hostname substituted. Automatic linking is disabled unless explicitly enabled on both services. The manual path can be used with pre-existing individual hub accounts and a compatible host.
+
+## Operator contract and restrictions
+
+- Single-instance JSON/file mode; separate root-mounted HTTPS hub and self-hosted Overleaf origins. Database mode and replicas are unsupported in this reference implementation.
+- Configure `OVERLEAF_AUTO_PROVISION_ENABLED`, `PUBLIC_HUB_ORIGIN`, `OVERLEAF_BASE_URL`, the exact private peer `OVERLEAF_PROVISION_PEER`, and the dedicated read-only `OVERLEAF_PROVISION_KEY_FILE`. The bridge also requires its persistent identity derivation secret. Follow the adapter guide for full configuration.
+- Preserve the existing signup setting, encryption key, identity derivation and data. Deny public forwarding of the internal provisioning path.
+- Keep the existing resource-scoped OAuth authorization, PKCE, client and redirect validation. The consent response permits only the verified callback origin, and the approval POST requires the explicit restricted account rather than an ambient dashboard session.
+- Do not use global cookies, unrestricted technical accounts or multiple writers to JSON data. Each user gets an isolated runtime and an individual binding. A trusted host administrator is still part of the security model.
+
+## Validation
+
+The initial backend build, 12 mocked bridge tests, 5 focused boundary tests and 151 non-regression tests succeeded. The consent correction passed a further backend build and 37 targeted tests (overlapping previous suites). The operator observed successful deployment and reported working login; live checks found two restricted identities with separate encrypted bindings. No customer data or deployment secrets are included in this repository.
+
+Repeat the full [acceptance checklist](https://github.com/Estcool9/overleaf-mcp-quickstart/blob/618ed66afbc3bdae4ee99f521045ee9179564cdc/docs/QUICKSTART-MCPHUB.md#6-verify-before-exposing-to-real-users) with separately authorized accounts and private project comparisons before exposing a shared service. Preserve a stopped-state backup and a reviewed rollback plan.
+
+Run the dedicated backend tests with:
+
+```sh
+pnpm backend:build
+pnpm exec jest tests/services/overleafBoundary.test.ts tests/controllers/overleafBrowserConsent.test.ts --runInBand
+```
+
+This document covers the community fork only. A generic upstream external-identity linking extension would require maintainer review and its own security and compatibility gates. No official acceptance is claimed.

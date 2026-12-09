@@ -11,6 +11,10 @@ This is a downstream fork of [samanhappy/mcphub](https://github.com/samanhappy/m
 
 The initial fork snapshot is a0e6afba4285ff716165fa72cfca648b9b4b8fb2 (upstream development commit, newer than the v1.3.8 release baseline). Do not label it v1.3.8. The first core change adds one bounded retry for transient modern tools/list failures, retaining authorization, identity isolation, original failure behavior, and no retry of tool calls by this helper.
 
+## Optional Overleaf integration
+
+The [automatic Overleaf account-linking guide](docs/community/OVERLEAF-AUTOMATIC-LINKING.md) documents the self-hosted multi-user deployment, exact compatible revisions, single-URL client setup, security restrictions and observed validation. The independent [adapter repository](https://github.com/Estcool9/overleaf-mcp-quickstart) contains the portable installation examples. This remains an opt-in community integration, not an upstream feature or stable binary release.
+
 ## Maintainers
 Read AGENTS.md first. Run focused Jest checks, lint, backend build, upstream CI, Docker smoke and the companion compatibility checks. Keep upstream-only changes separate from community code. Contribute generic fixes upstream. Never copy credentials, private deployment addresses or runtime settings. No migration of a real instance before a backup and test-account acceptance.
 

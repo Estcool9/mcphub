@@ -24,7 +24,8 @@ export const overleafOrigins = () => {
 };
 
 export const isOverleafResource = (resource: unknown, issuer: string | undefined): boolean =>
-  Boolean(issuer && resource === issuer.replace(/\/$/, '') + '/mcp/overleaf');
+  Boolean(issuer && typeof resource === 'string' &&
+    resource.replace(/\/$/, '') === issuer.replace(/\/$/, '') + '/mcp/overleaf');
 
 const oauthFields = new Set([
   'client_id', 'redirect_uri', 'response_type', 'scope', 'state',
